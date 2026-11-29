@@ -14,4 +14,14 @@ export class GamesController {
     ) {
         return this.gamesService.getDeck(guestId, query);
     }
+
+    @Get('free-to-keep')
+    getFreeToKeep() {
+        return this.gamesService.getFreeToKeepGames();
+    }
+
+    @Get('news')
+    getSteamNews() {
+        return this.gamesService.getSteamNews();
+    }
 }

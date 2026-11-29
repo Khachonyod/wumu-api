@@ -1,4 +1,4 @@
-# 🎮 Steam Deals Tinder — Project Roadmap & Blueprint
+# 🎮 Steam Swipes — Project Roadmap & Blueprint
 
 เว็บแอปพลิเคชันสไตล์ Tinder สำหรับค้นหา **เกมที่กำลังลดราคาบน Steam**  
 ปัดซ้ายเพื่อข้าม (`SKIP`) • ปัดขวาเพื่อเก็บเข้าคลัง (`FAVORITE`) • พร้อมระบบกรองตามแนวเกม งบประมาณ % ส่วนลด และผู้พัฒนา/ผู้จัดจำหน่าย
