@@ -50,15 +50,15 @@ interface SearchResultsResponse {
 type BatchPriceOverviewResponse = Record<
     string,
     | {
-          success: boolean;
-          data?: {
-              price_overview?: {
-                  initial: number;
-                  final: number;
-                  discount_percent: number;
-              };
-          };
-      }
+        success: boolean;
+        data?: {
+            price_overview?: {
+                initial: number;
+                final: number;
+                discount_percent: number;
+            };
+        };
+    }
     | undefined
 >;
 
@@ -71,6 +71,7 @@ type SteamAppDetailsResponse = Record<
 export class SteamSyncService {
     private readonly logger = new Logger(SteamSyncService.name);
     private isSyncing = false;
+    private activeSyncPromise: Promise<unknown> | null = null;
     private nextSearchStart = 0;
     private lastBackgroundSyncAt = 0;
 
@@ -78,6 +79,16 @@ export class SteamSyncService {
 
     private sleep(ms: number): Promise<void> {
         return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    private runWithSyncLock<T>(fn: () => Promise<T>): Promise<T> {
+        this.isSyncing = true;
+        const promise = fn().finally(() => {
+            this.isSyncing = false;
+            this.activeSyncPromise = null;
+        });
+        this.activeSyncPromise = promise;
+        return promise;
     }
 
     @Cron(CronExpression.EVERY_6_HOURS)
@@ -97,13 +108,13 @@ export class SteamSyncService {
     }
 
     async syncMoreDeals(targetNew = 10) {
-        if (this.isSyncing) {
-            this.logger.warn('กำลังซิงก์รอบก่อนหน้าอยู่ ข้ามรอบนี้');
+        if (this.activeSyncPromise) {
+            this.logger.log('กำลังซิงก์รอบก่อนหน้าอยู่ รอให้รอบก่อนหน้าเสร็จ...');
+            await this.activeSyncPromise.catch(() => undefined);
             return { skipped: true, created: 0 };
         }
 
-        this.isSyncing = true;
-        try {
+        return this.runWithSyncLock(async () => {
             let created = 0;
             const maxPages = 6;
 
@@ -135,9 +146,7 @@ export class SteamSyncService {
 
             this.logger.log(`Sync More เสร็จสิ้น: created=${created}, nextStart=${this.nextSearchStart}`);
             return { created, nextSearchStart: this.nextSearchStart };
-        } finally {
-            this.isSyncing = false;
-        }
+        });
     }
 
     async syncDeals(searchCount = 50, maxNewPerRun = 25) {
@@ -146,19 +155,19 @@ export class SteamSyncService {
             return { skipped: true };
         }
 
-        this.isSyncing = true;
-        try {
+        return this.runWithSyncLock(async () => {
             // 1) ดึง specials จาก featuredcategories + search/results (specials=1)
-            const [featuredItems, searchAppIds] = await Promise.all([
+            const [featuredItems, searchAppIds, freeToKeepAppIds] = await Promise.all([
                 this.fetchFeaturedSpecials(),
                 this.fetchSearchSpecialAppIds(searchCount, 0),
+                this.fetchFreeToKeepAppIds(),
             ]);
 
             const featuredMap = new Map<number, SteamSpecialItem>(
                 featuredItems.map((item) => [item.id, item]),
             );
             const steamAppIds = Array.from(
-                new Set<number>([...featuredMap.keys(), ...searchAppIds]),
+                new Set<number>([...freeToKeepAppIds, ...featuredMap.keys(), ...searchAppIds]),
             );
 
             if (steamAppIds.length === 0) {
@@ -227,9 +236,7 @@ export class SteamSyncService {
             };
             this.logger.log(`Sync เสร็จสิ้น: ${JSON.stringify(summary)}`);
             return summary;
-        } finally {
-            this.isSyncing = false;
-        }
+        });
     }
 
     private async syncNewGame(
@@ -251,9 +258,9 @@ export class SteamSyncService {
             0;
         const firstMovie = detail.movies?.[0];
         const trailerUrl =
-            firstMovie?.hls_h264 ??
             firstMovie?.mp4?.max ??
             firstMovie?.webm?.max ??
+            firstMovie?.hls_h264 ??
             null;
 
         await this.prisma.game.upsert({
@@ -333,6 +340,34 @@ export class SteamSyncService {
             return appIds;
         } catch (err) {
             this.logger.warn(`ดึง search/results error: ${String(err)}`);
+            return [];
+        }
+    }
+
+    private async fetchFreeToKeepAppIds(
+    ): Promise<number[]> {
+        try {
+            // maxprice=free + specials=1 = ราคาเหลือ 0 จากการจัดโปรโมชัน (ตัดเกม Free-to-Play ปกติออก)
+            // category1=998 = เฉพาะตัวเกมหลัก (ตัด DLC, Soundtrack, Software)
+            const url = 'https://store.steampowered.com/search/results/?query=&start=0&count=50&maxprice=free&specials=1&category1=998&cc=th&l=thai&json=1';
+            const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+            if (!res.ok) {
+                this.logger.warn(
+                    `ดึง free-to-keep ไม่สำเร็จ: ${res.status}`
+                );
+                return [];
+            }
+            const data = (await res.json()) as SearchResultsResponse;
+            const appIds: number[] = [];
+            for (const item of data.items ?? []) {
+                const match = item.logo?.match(/\/app\/(\d+)\//);
+                if (match?.[1]) {
+                    appIds.push(Number(match[1]));
+                }
+            }
+            return appIds;
+        } catch (err) {
+            this.logger.warn(`ดึง free-to-keep error: ${String(err)}`);
             return [];
         }
     }
